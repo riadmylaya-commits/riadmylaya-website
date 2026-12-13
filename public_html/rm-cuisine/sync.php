@@ -30,7 +30,10 @@ if ($action === 'status') {
         rmcc_json(array('ok' => false, 'error' => 'fields'), 400);
     }
     $lockFp = @fopen(rmcc_data_dir() . '/requests.lock', 'c+');
-    if ($lockFp) flock($lockFp, LOCK_EX);
+    if (!$lockFp || !flock($lockFp, LOCK_EX)) {
+        if ($lockFp) fclose($lockFp);
+        rmcc_json(array('ok' => false, 'error' => 'busy'), 503);
+    }
     $rows = rmcc_load_requests();
     $updated = false;
     foreach ($rows as &$row) {
@@ -43,8 +46,13 @@ if ($action === 'status') {
         }
     }
     unset($row);
-    if ($updated) rmcc_save_requests($rows);
-    if ($lockFp) { flock($lockFp, LOCK_UN); fclose($lockFp); }
+    $saved = true;
+    if ($updated) $saved = rmcc_save_requests($rows);
+    flock($lockFp, LOCK_UN);
+    fclose($lockFp);
+    if (!$saved) {
+        rmcc_json(array('ok' => false, 'error' => 'save_failed'), 500);
+    }
     rmcc_json(array('ok' => true, 'ref' => $ref, 'status' => $st, 'updated' => $updated));
 }
 
