@@ -123,7 +123,9 @@ if ($sync['state'] !== 'ok') {
 
 $lockFp = @fopen($lockFile, 'c');
 if (!$lockFp || !flock($lockFp, LOCK_EX)) {
+    if ($lockFp) fclose($lockFp);
     if ($slotLock) rmcc_slot_unlock($slotLock);
+    if ($sync['state'] === 'ok') rmcc_bilkis_sync_status($row['ref'], 'cancelled');
     rmcc_json(array('ok' => false, 'error' => 'busy'), 503);
 }
 
@@ -146,6 +148,7 @@ fclose($lockFp);
 if ($slotLock) rmcc_slot_unlock($slotLock);
 
 if (!$saved) {
+    if ($sync['state'] === 'ok') rmcc_bilkis_sync_status($row['ref'], 'cancelled');
     rmcc_json(array('ok' => false, 'error' => 'server'), 500);
 }
 

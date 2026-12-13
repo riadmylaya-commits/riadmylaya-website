@@ -391,6 +391,35 @@ function rmcc_bilkis_sync_hold(array $row) {
     return array('state' => 'unreachable', 'error' => 'bilkis_unreachable');
 }
 
+function rmcc_bilkis_sync_status($ref, $status) {
+    $sec = rmcc_sync_secret();
+    if ($sec === '' || !function_exists('curl_init')) return false;
+    $url = 'https://riadbilkis.com/wp-json/rbcc/v1/sync-status';
+    $payload = json_encode(array('ref' => (string) $ref, 'status' => (string) $status), JSON_UNESCAPED_UNICODE);
+    $ch = curl_init($url);
+    curl_setopt_array($ch, array(
+        CURLOPT_POST           => true,
+        CURLOPT_POSTFIELDS     => $payload,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT        => 4,
+        CURLOPT_CONNECTTIMEOUT => 3,
+        CURLOPT_HTTPHEADER     => array(
+            'Content-Type: application/json; charset=UTF-8',
+            'X-RMCC-Sync-Token: ' . $sec,
+        ),
+        CURLOPT_USERAGENT      => 'RiadMylaya-CuisineSync/1.0',
+    ));
+    $res = curl_exec($ch);
+    $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+    rmcc_bilkis_cache_invalidate();
+    if ($code === 200 && is_string($res)) {
+        $dec = json_decode($res, true);
+        return is_array($dec) && !empty($dec['ok']);
+    }
+    return false;
+}
+
 function rmcc_bilkis_availability($force_fresh = false) {
     $cache_file = rmcc_data_dir() . '/bilkis-avail-cache.json';
     $now = time();
