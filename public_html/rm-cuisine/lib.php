@@ -372,11 +372,13 @@ function rmcc_cron_touch_heartbeat() {
 function rmcc_check_cron_health($max_age = 1200) {
     $file = rmcc_cron_heartbeat_file();
     if (!is_readable($file)) {
-        return array('ok' => true, 'last_run' => null, 'age_sec' => null);
+        rmcc_sync_alert('cron_stalled', 'Fichier heartbeat Cron absent ou illisible');
+        return array('ok' => false, 'last_run' => null, 'age_sec' => null);
     }
     $last = (int) trim((string) @file_get_contents($file));
     if ($last <= 0) {
-        return array('ok' => true, 'last_run' => null, 'age_sec' => null);
+        rmcc_sync_alert('cron_stalled', 'Fichier heartbeat Cron vide ou invalide');
+        return array('ok' => false, 'last_run' => null, 'age_sec' => null);
     }
     $age = max(0, time() - $last);
     if ($age > $max_age) {
