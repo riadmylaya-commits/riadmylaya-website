@@ -1,0 +1,51 @@
+<?php
+define('RMCC_ENTRY', true);
+require_once __DIR__ . '/lib.php';
+
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    rmcc_json(array('ok' => false, 'error' => 'method'), 405);
+}
+
+$sec = rmcc_sync_secret();
+$hdr = isset($_SERVER['HTTP_X_RMCC_SYNC_TOKEN']) ? (string) $_SERVER['HTTP_X_RMCC_SYNC_TOKEN'] : '';
+if ($sec === '' || $hdr === '' || !hash_equals($sec, $hdr)) {
+    rmcc_json(array('ok' => false, 'error' => 'forbidden'), 403);
+}
+
+$p = json_decode((string) file_get_contents('php://input'), true);
+if (!is_array($p)) rmcc_json(array('ok' => false, 'error' => 'invalid'), 400);
+
+$action = isset($p['action']) ? (string) $p['action'] : '';
+rmcc_bilkis_cache_invalidate();
+
+if ($action === 'invalidate') {
+    rmcc_json(array('ok' => true));
+}
+
+if ($action === 'status') {
+    $ref = isset($p['ref']) ? trim((string) $p['ref']) : '';
+    $st  = isset($p['status']) ? trim((string) $p['status']) : '';
+    $allowed = array('pending', 'confirmed', 'refused', 'cancelled');
+    if ($ref === '' || !in_array($st, $allowed, true)) {
+        rmcc_json(array('ok' => false, 'error' => 'fields'), 400);
+    }
+    $lockFp = @fopen(rmcc_data_dir() . '/requests.lock', 'c+');
+    if ($lockFp) flock($lockFp, LOCK_EX);
+    $rows = rmcc_load_requests();
+    $updated = false;
+    foreach ($rows as &$row) {
+        if (is_array($row) && isset($row['ref']) && $row['ref'] === $ref) {
+            $row['status'] = $st;
+            $row['sync_pending'] = false;
+            $row['updated_at'] = date('Y-m-d H:i:s');
+            $updated = true;
+            break;
+        }
+    }
+    unset($row);
+    if ($updated) rmcc_save_requests($rows);
+    if ($lockFp) { flock($lockFp, LOCK_UN); fclose($lockFp); }
+    rmcc_json(array('ok' => true, 'ref' => $ref, 'status' => $st, 'updated' => $updated));
+}
+
+rmcc_json(array('ok' => false, 'error' => 'unknown_action'), 400);

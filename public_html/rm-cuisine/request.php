@@ -63,59 +63,87 @@ $ip = rmcc_client_ip_hash();
 if (!rmcc_rate_ok($ip)) rmcc_json(array('ok' => false, 'error' => 'rate'), 429);
 
 $lockFile = rmcc_data_dir() . '/requests.lock';
-$lockFp = @fopen($lockFile, 'c');
-if (!$lockFp || !flock($lockFp, LOCK_EX)) {
-    rmcc_json(array('ok' => false, 'error' => 'busy'), 503);
-}
 
-$all = rmcc_load_requests();
-foreach ($all as $existing) {
+// Quick pre-check for duplicate & local slot rules before calling Bilkis coordinator
+$allPre = rmcc_load_requests();
+foreach ($allPre as $existing) {
     if (!is_array($existing)) continue;
     $st = isset($existing['status']) ? $existing['status'] : '';
     if (!in_array($st, array('pending', 'confirmed'), true)) continue;
     if (strtolower((string) ($existing['email'] ?? '')) === strtolower($f['email'])
         && ($existing['course_date'] ?? '') === $f['date']
         && ($existing['course_time'] ?? '') === $f['time']) {
-        flock($lockFp, LOCK_UN);
-        fclose($lockFp);
         rmcc_json(array('ok' => false, 'error' => 'duplicate', 'ref' => $existing['ref']), 409);
     }
 }
-
-$why = rmcc_check_slot($f['date'], $f['time'], $f['people'], $all);
-if ($why !== '') {
-    $av = rmcc_availability($all);
-    flock($lockFp, LOCK_UN);
-    fclose($lockFp);
-    rmcc_json(array('ok' => false, 'error' => $why, 'availability' => $av), 409);
+if (rmcc_slot_remaining($s, $f['date'], $f['time'], array(), null) < $f['people']) {
+    rmcc_json(array('ok' => false, 'error' => 'slot_unavailable', 'availability' => rmcc_availability($allPre)), 409);
 }
 
 $now = date('Y-m-d H:i:s');
 $row = array(
-    'ref'         => rmcc_new_ref(),
-    'created_at'  => $now,
-    'updated_at'  => $now,
-    'status'      => 'pending',
-    'lang'        => $lang,
-    'first_name'  => $f['first_name'],
-    'last_name'   => $f['last_name'],
-    'email'       => $f['email'],
-    'whatsapp'    => $f['whatsapp'],
-    'people'      => $f['people'],
-    'course_date' => $f['date'],
-    'course_time' => $f['time'],
-    'menu'        => $snapshot,
-    'allergies'   => $f['allergies'],
-    'unit_price'  => (float) $s['price'],
-    'total'       => round($s['price'] * $f['people'], 2),
-    'currency'    => $s['currency'],
-    'ip_hash'     => $ip,
+    'ref'          => rmcc_new_ref(),
+    'created_at'   => $now,
+    'updated_at'   => $now,
+    'status'       => 'pending',
+    'sync_pending' => false,
+    'lang'         => $lang,
+    'first_name'   => $f['first_name'],
+    'last_name'    => $f['last_name'],
+    'email'        => $f['email'],
+    'whatsapp'     => $f['whatsapp'],
+    'people'       => $f['people'],
+    'course_date'  => $f['date'],
+    'course_time'  => $f['time'],
+    'menu'         => $snapshot,
+    'allergies'    => $f['allergies'],
+    'unit_price'   => (float) $s['price'],
+    'total'        => round($s['price'] * $f['people'], 2),
+    'currency'     => $s['currency'],
+    'ip_hash'      => $ip,
 );
+
+// Atomic cross-site reservation hold on Riad Bilkis (shares MySQL GET_LOCK + slot file lock)
+$sync = rmcc_bilkis_sync_hold($row);
+if ($sync['state'] === 'conflict') {
+    rmcc_json(array(
+        'ok'           => false,
+        'error'        => $sync['error'],
+        'availability' => rmcc_availability($allPre, true),
+    ), 409);
+}
+
+$slotLock = null;
+if ($sync['state'] !== 'ok') {
+    // Protection en cas d'indisponibilité de l'API Bilkis : verrou fichier partagé + mode sync_pending
+    $slotLock = rmcc_slot_lock($f['date'], $f['time']);
+    if (!$slotLock) rmcc_json(array('ok' => false, 'error' => 'busy'), 503);
+    $row['sync_pending'] = true;
+}
+
+$lockFp = @fopen($lockFile, 'c');
+if (!$lockFp || !flock($lockFp, LOCK_EX)) {
+    if ($slotLock) rmcc_slot_unlock($slotLock);
+    rmcc_json(array('ok' => false, 'error' => 'busy'), 503);
+}
+
+$all = rmcc_load_requests();
+if ($sync['state'] !== 'ok') {
+    $why = rmcc_check_slot($f['date'], $f['time'], $f['people'], $all, true);
+    if ($why !== '') {
+        $av = rmcc_availability($all, false);
+        flock($lockFp, LOCK_UN);
+        fclose($lockFp);
+        if ($slotLock) rmcc_slot_unlock($slotLock);
+        rmcc_json(array('ok' => false, 'error' => $why, 'availability' => $av), 409);
+    }
+}
 
 $all[] = $row;
 $saved = rmcc_save_requests($all);
 flock($lockFp, LOCK_UN);
 fclose($lockFp);
+if ($slotLock) rmcc_slot_unlock($slotLock);
 
 if (!$saved) {
     rmcc_json(array('ok' => false, 'error' => 'server'), 500);
