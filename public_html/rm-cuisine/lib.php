@@ -274,8 +274,14 @@ function rmcc_load_requests() {
 function rmcc_save_requests(array $rows) {
     $file = rmcc_data_dir() . '/requests.json';
     $tmp = $file . '.tmp.' . getmypid();
-    $json = json_encode($rows, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
-    if (@file_put_contents($tmp, $json, LOCK_EX) === false) return false;
+    $flags = JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT;
+    if (defined('JSON_INVALID_UTF8_SUBSTITUTE')) $flags |= JSON_INVALID_UTF8_SUBSTITUTE;
+    $json = json_encode($rows, $flags);
+    if ($json === false || $json === '') return false;
+    if (@file_put_contents($tmp, $json, LOCK_EX) === false) {
+        @unlink($tmp);
+        return false;
+    }
     return @rename($tmp, $file);
 }
 
