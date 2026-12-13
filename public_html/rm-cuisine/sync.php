@@ -51,6 +51,7 @@ if ($action === 'health') {
         'site'     => 'mylaya',
         'data_dir' => $dir,
         'lock_ino' => $ino,
+        'cron'     => rmcc_check_cron_health(),
         'log_tail' => $tail,
     ));
 }

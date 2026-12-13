@@ -361,6 +361,36 @@ function rmcc_sync_alert($event, $detail = '') {
     return (bool) $ok;
 }
 
+function rmcc_cron_heartbeat_file() {
+    return rmcc_data_dir() . '/cron-heartbeat.txt';
+}
+
+function rmcc_cron_touch_heartbeat() {
+    @file_put_contents(rmcc_cron_heartbeat_file(), (string) time(), LOCK_EX);
+}
+
+function rmcc_check_cron_health($max_age = 1200) {
+    $file = rmcc_cron_heartbeat_file();
+    if (!is_readable($file)) {
+        rmcc_sync_alert('cron_stalled', 'Fichier heartbeat Cron absent ou illisible');
+        return array('ok' => false, 'last_run' => null, 'age_sec' => null);
+    }
+    $last = (int) trim((string) @file_get_contents($file));
+    if ($last <= 0) {
+        rmcc_sync_alert('cron_stalled', 'Fichier heartbeat Cron vide ou invalide');
+        return array('ok' => false, 'last_run' => null, 'age_sec' => null);
+    }
+    $age = max(0, time() - $last);
+    if ($age > $max_age) {
+        rmcc_sync_alert(
+            'cron_stalled',
+            'Dernière exécution de la tâche Cron il y a ' . round($age / 60) . ' min (seuil : ' . round($max_age / 60) . ' min)'
+        );
+        return array('ok' => false, 'last_run' => $last, 'age_sec' => $age);
+    }
+    return array('ok' => true, 'last_run' => $last, 'age_sec' => $age);
+}
+
 function rmcc_resync_pending() {
     $lockFp = @fopen(rmcc_data_dir() . '/requests.lock', 'c+');
     if (!$lockFp || !flock($lockFp, LOCK_EX | LOCK_NB)) {
