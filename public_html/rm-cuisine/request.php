@@ -113,6 +113,8 @@ if ($sync['state'] === 'conflict') {
     ), 409);
 }
 if ($sync['state'] !== 'ok') {
+    // Annulation préventive si Bilkis a enregistré le créneau avant une coupure de la réponse HTTP.
+    rmcc_bilkis_sync_status($row['ref'], 'cancelled');
     // Protection fail-closed : en cas de panne API ou coupure réseau, bloquer temporairement
     // le créneau plutôt que de risquer une double réservation.
     rmcc_json(array(
