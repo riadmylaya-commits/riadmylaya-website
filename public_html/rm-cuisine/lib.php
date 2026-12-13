@@ -209,14 +209,21 @@ function rmcc_tr($value, $lang) {
     return isset($value['fr']) ? (string) $value['fr'] : '';
 }
 
+function rmcc_truncate($s, $max) {
+    $max = (int) $max;
+    if (function_exists('mb_substr')) return mb_substr($s, 0, $max, 'UTF-8');
+    if (preg_match('/^.{0,' . $max . '}/us', $s, $m)) return $m[0];
+    return substr($s, 0, $max);
+}
+
 function rmcc_clean_text($s, $max = 200) {
     $s = trim(preg_replace('/[\r\n\t]+/', ' ', strip_tags((string) $s)));
-    return function_exists('mb_substr') ? mb_substr($s, 0, $max, 'UTF-8') : substr($s, 0, $max);
+    return rmcc_truncate($s, $max);
 }
 
 function rmcc_clean_textarea($s, $max = 1000) {
     $s = trim(strip_tags((string) $s));
-    return function_exists('mb_substr') ? mb_substr($s, 0, $max, 'UTF-8') : substr($s, 0, $max);
+    return rmcc_truncate($s, $max);
 }
 
 function rmcc_clean_email($s) {
@@ -777,6 +784,8 @@ function rmcc_json(array $payload, $status = 200) {
     header('Content-Type: application/json; charset=UTF-8');
     header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
     header('X-LiteSpeed-Cache-Control: no-cache');
-    echo json_encode($payload, JSON_UNESCAPED_UNICODE);
+    $flags = JSON_UNESCAPED_UNICODE;
+    if (defined('JSON_INVALID_UTF8_SUBSTITUTE')) $flags |= JSON_INVALID_UTF8_SUBSTITUTE;
+    echo json_encode($payload, $flags);
     exit;
 }
