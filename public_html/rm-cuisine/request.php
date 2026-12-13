@@ -112,43 +112,33 @@ if ($sync['state'] === 'conflict') {
         'availability' => rmcc_availability($allPre, true),
     ), 409);
 }
-
-$slotLock = null;
 if ($sync['state'] !== 'ok') {
-    // Protection en cas d'indisponibilité de l'API Bilkis : verrou fichier partagé + mode sync_pending
-    $slotLock = rmcc_slot_lock($f['date'], $f['time']);
-    if (!$slotLock) rmcc_json(array('ok' => false, 'error' => 'busy'), 503);
-    $row['sync_pending'] = true;
+    // Protection fail-closed : en cas de panne API ou coupure réseau, bloquer temporairement
+    // le créneau plutôt que de risquer une double réservation.
+    rmcc_json(array(
+        'ok'           => false,
+        'error'        => 'sync_unavailable',
+        'availability' => array(),
+    ), 503);
 }
 
 $lockFp = @fopen($lockFile, 'c');
 if (!$lockFp || !flock($lockFp, LOCK_EX)) {
     if ($lockFp) fclose($lockFp);
-    if ($slotLock) rmcc_slot_unlock($slotLock);
-    if ($sync['state'] === 'ok') rmcc_bilkis_sync_status($row['ref'], 'cancelled');
+    rmcc_bilkis_sync_status($row['ref'], 'cancelled');
+    rmcc_sync_alert('hold_rollback', 'ref=' . $row['ref'] . ' reason=lock_failed');
     rmcc_json(array('ok' => false, 'error' => 'busy'), 503);
 }
 
 $all = rmcc_load_requests();
-if ($sync['state'] !== 'ok') {
-    $why = rmcc_check_slot($f['date'], $f['time'], $f['people'], $all, true);
-    if ($why !== '') {
-        $av = rmcc_availability($all, false);
-        flock($lockFp, LOCK_UN);
-        fclose($lockFp);
-        if ($slotLock) rmcc_slot_unlock($slotLock);
-        rmcc_json(array('ok' => false, 'error' => $why, 'availability' => $av), 409);
-    }
-}
-
 $all[] = $row;
 $saved = rmcc_save_requests($all);
 flock($lockFp, LOCK_UN);
 fclose($lockFp);
-if ($slotLock) rmcc_slot_unlock($slotLock);
 
 if (!$saved) {
-    if ($sync['state'] === 'ok') rmcc_bilkis_sync_status($row['ref'], 'cancelled');
+    rmcc_bilkis_sync_status($row['ref'], 'cancelled');
+    rmcc_sync_alert('hold_rollback', 'ref=' . $row['ref'] . ' reason=save_failed');
     rmcc_json(array('ok' => false, 'error' => 'server'), 500);
 }
 
