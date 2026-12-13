@@ -314,6 +314,195 @@ function rmcc_booked_map($from, $to, array $statuses, $rows = null) {
     return $map;
 }
 
+function rmcc_sync_secret() {
+    $file = rmcc_data_dir() . '/sync-secret.php';
+    if (!is_readable($file)) return '';
+    $cfg = include $file;
+    return (is_array($cfg) && !empty($cfg['secret']) && is_string($cfg['secret'])) ? $cfg['secret'] : '';
+}
+
+function rmcc_bilkis_cache_invalidate() {
+    $file = rmcc_data_dir() . '/bilkis-avail-cache.json';
+    if (is_file($file)) @unlink($file);
+}
+
+function rmcc_sync_log($level, $event, $detail = '') {
+    $file = rmcc_data_dir() . '/sync.log';
+    if (is_file($file) && @filesize($file) > 524288) {
+        @rename($file, $file . '.1');
+    }
+    $clean = trim(preg_replace('/[\r\n]+/', ' ', (string) $detail));
+    $line = sprintf("[%s] [MYLAYA] [%s] %s%s\n", date('Y-m-d H:i:s'), strtoupper((string) $level), (string) $event, $clean !== '' ? ' ' . $clean : '');
+    @file_put_contents($file, $line, FILE_APPEND | LOCK_EX);
+}
+
+function rmcc_sync_alert($event, $detail = '') {
+    rmcc_sync_log('ERROR', $event, $detail);
+    $tf = rmcc_data_dir() . '/sync-alert-throttle.json';
+    $now = time();
+    $map = is_readable($tf) ? json_decode((string) @file_get_contents($tf), true) : array();
+    if (!is_array($map)) $map = array();
+    if (isset($map[$event]) && ($now - (int) $map[$event]) < 900) return false;
+    $map[$event] = $now;
+    @file_put_contents($tf, json_encode($map), LOCK_EX);
+
+    $s = rmcc_settings();
+    $to = array_values(array_filter(array_map('rmcc_clean_email', $s['notify_emails'])));
+    if (!$to) return false;
+    $subj = '[ALERTE SYNCHRO CUISINE] Riad Mylaya ↔ Riad Bilkis — ' . $event;
+    $inner = '<p style="margin:0 0 12px;"><strong>Alerte automatique de synchronisation des cours de cuisine :</strong></p>'
+        . '<p style="margin:0 0 10px;">Site : Riad Mylaya<br>'
+        . 'Date : ' . rmcc_esc(date('Y-m-d H:i:s')) . '<br>'
+        . 'Événement : <code>' . rmcc_esc($event) . '</code><br>'
+        . 'Détail : ' . rmcc_esc($detail !== '' ? $detail : '—') . '</p>'
+        . '<p style="margin:12px 0 0;">Par sécurité, tout créneau dont la disponibilité réelle est incertaine est bloqué temporairement afin d\'éviter toute double réservation.<br>'
+        . 'Journal : <code>rm-cuisine-data/sync.log</code></p>';
+    list($ok) = rmcc_send_html($to, $subj, rmcc_mail_layout('Alerte de synchronisation', $inner), $s['from_email'], true);
+    return (bool) $ok;
+}
+
+function rmcc_resync_pending() {
+    $lockFp = @fopen(rmcc_data_dir() . '/requests.lock', 'c+');
+    if (!$lockFp || !flock($lockFp, LOCK_EX | LOCK_NB)) {
+        if ($lockFp) fclose($lockFp);
+        return array('synced' => 0, 'conflicts' => 0, 'pending' => 0);
+    }
+    $rows = rmcc_load_requests();
+    $changed = false;
+    $stats = array('synced' => 0, 'conflicts' => 0, 'pending' => 0);
+    foreach ($rows as &$r) {
+        if (!is_array($r) || empty($r['sync_pending'])) continue;
+        $st = isset($r['status']) ? (string) $r['status'] : '';
+        if (!in_array($st, array('pending', 'confirmed'), true)) {
+            $r['sync_pending'] = false;
+            $changed = true;
+            continue;
+        }
+        $res = rmcc_bilkis_sync_hold($r);
+        if ($res['state'] === 'ok') {
+            $r['sync_pending'] = false;
+            $r['updated_at'] = date('Y-m-d H:i:s');
+            $changed = true;
+            $stats['synced']++;
+            rmcc_sync_log('INFO', 'resync_ok', 'ref=' . ($r['ref'] ?? '') . ' slot=' . ($r['course_date'] ?? '') . ' ' . ($r['course_time'] ?? ''));
+        } elseif ($res['state'] === 'conflict') {
+            $r['status'] = 'cancelled';
+            $r['sync_pending'] = false;
+            $r['sync_conflict'] = true;
+            $r['updated_at'] = date('Y-m-d H:i:s');
+            $changed = true;
+            $stats['conflicts']++;
+            rmcc_sync_alert('resync_conflict', 'ref=' . ($r['ref'] ?? '') . ' slot=' . ($r['course_date'] ?? '') . ' ' . ($r['course_time'] ?? '') . ' err=' . ($res['error'] ?? 'conflict'));
+        } else {
+            $stats['pending']++;
+            break;
+        }
+    }
+    unset($r);
+    if ($changed) rmcc_save_requests($rows);
+    flock($lockFp, LOCK_UN);
+    fclose($lockFp);
+    return $stats;
+}
+
+function rmcc_slot_lock($date, $time) {
+    $key = preg_replace('/[^0-9]/', '', $date . $time);
+    $fp = @fopen(rmcc_data_dir() . '/slot-' . $key . '.lock', 'c+');
+    if (!$fp) return null;
+    if (!flock($fp, LOCK_EX)) {
+        fclose($fp);
+        return null;
+    }
+    return $fp;
+}
+
+function rmcc_slot_unlock($fp) {
+    if (is_resource($fp)) {
+        flock($fp, LOCK_UN);
+        fclose($fp);
+    }
+}
+
+function rmcc_bilkis_sync_hold(array $row) {
+    $sec = rmcc_sync_secret();
+    if ($sec === '') return array('state' => 'unreachable', 'error' => 'no_secret');
+    $url = 'https://riadbilkis.com/wp-json/rbcc/v1/sync-hold';
+    $payload = json_encode($row, JSON_UNESCAPED_UNICODE);
+    for ($attempt = 0; $attempt < 2; $attempt++) {
+        $code = 0;
+        $res = false;
+        if (function_exists('curl_init')) {
+            $ch = curl_init($url);
+            curl_setopt_array($ch, array(
+                CURLOPT_POST           => true,
+                CURLOPT_POSTFIELDS     => $payload,
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_TIMEOUT        => 4,
+                CURLOPT_CONNECTTIMEOUT => 3,
+                CURLOPT_HTTPHEADER     => array(
+                    'Content-Type: application/json; charset=UTF-8',
+                    'X-RMCC-Sync-Token: ' . $sec,
+                ),
+                CURLOPT_USERAGENT      => 'RiadMylaya-CuisineSync/1.0',
+            ));
+            $res = curl_exec($ch);
+            $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            curl_close($ch);
+        }
+        if ($code === 200 && is_string($res)) {
+            $dec = json_decode($res, true);
+            if (is_array($dec) && !empty($dec['ok'])) {
+                rmcc_bilkis_cache_invalidate();
+                rmcc_sync_log('INFO', 'hold_ok', 'ref=' . ($row['ref'] ?? '') . ' slot=' . ($row['course_date'] ?? '') . ' ' . ($row['course_time'] ?? '') . (!empty($dec['already']) ? ' already=1' : ''));
+                return array('state' => 'ok', 'already' => !empty($dec['already']));
+            }
+        }
+        if ($code === 409 && is_string($res)) {
+            $dec = json_decode($res, true);
+            rmcc_bilkis_cache_invalidate();
+            $err = (is_array($dec) && !empty($dec['error'])) ? (string) $dec['error'] : 'slot_unavailable';
+            rmcc_sync_log('INFO', 'hold_conflict', 'ref=' . ($row['ref'] ?? '') . ' slot=' . ($row['course_date'] ?? '') . ' ' . ($row['course_time'] ?? '') . ' err=' . $err);
+            return array(
+                'state'        => 'conflict',
+                'error'        => $err,
+                'availability' => (is_array($dec) && isset($dec['availability']) && is_array($dec['availability'])) ? $dec['availability'] : null,
+            );
+        }
+        if ($attempt === 0) usleep(250000);
+    }
+    rmcc_sync_alert('hold_unreachable', 'ref=' . ($row['ref'] ?? '') . ' slot=' . ($row['course_date'] ?? '') . ' ' . ($row['course_time'] ?? '') . ' http=' . $code);
+    return array('state' => 'unreachable', 'error' => 'bilkis_unreachable');
+}
+
+function rmcc_bilkis_sync_status($ref, $status) {
+    $sec = rmcc_sync_secret();
+    if ($sec === '' || !function_exists('curl_init')) return false;
+    $url = 'https://riadbilkis.com/wp-json/rbcc/v1/sync-status';
+    $payload = json_encode(array('ref' => (string) $ref, 'status' => (string) $status), JSON_UNESCAPED_UNICODE);
+    $ch = curl_init($url);
+    curl_setopt_array($ch, array(
+        CURLOPT_POST           => true,
+        CURLOPT_POSTFIELDS     => $payload,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT        => 4,
+        CURLOPT_CONNECTTIMEOUT => 3,
+        CURLOPT_HTTPHEADER     => array(
+            'Content-Type: application/json; charset=UTF-8',
+            'X-RMCC-Sync-Token: ' . $sec,
+        ),
+        CURLOPT_USERAGENT      => 'RiadMylaya-CuisineSync/1.0',
+    ));
+    $res = curl_exec($ch);
+    $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+    rmcc_bilkis_cache_invalidate();
+    if ($code === 200 && is_string($res)) {
+        $dec = json_decode($res, true);
+        return is_array($dec) && !empty($dec['ok']);
+    }
+    return false;
+}
+
 function rmcc_bilkis_availability($force_fresh = false) {
     $cache_file = rmcc_data_dir() . '/bilkis-avail-cache.json';
     $now = time();
@@ -323,7 +512,7 @@ function rmcc_bilkis_availability($force_fresh = false) {
         $dec = $raw ? json_decode($raw, true) : null;
         if (is_array($dec) && isset($dec['fetched_at'], $dec['availability']) && is_array($dec['availability'])) {
             $cached = $dec;
-            if (!$force_fresh && ($now - (int) $dec['fetched_at']) < 60) {
+            if (!$force_fresh && ($now - (int) $dec['fetched_at']) < 30) {
                 return $dec;
             }
         }
@@ -362,9 +551,10 @@ function rmcc_bilkis_availability($force_fresh = false) {
             return $payload;
         }
     }
-    if ($cached && ($now - (int) $cached['fetched_at']) < 900) {
+    if ($cached && ($now - (int) $cached['fetched_at']) < 120) {
         return $cached;
     }
+    rmcc_sync_alert('availability_uncertain', 'Bilkis API unreachable and no fresh snapshot (<120s); slots temporarily blocked');
     return null;
 }
 
@@ -399,8 +589,15 @@ function rmcc_availability($rows = null, $force_fresh_ext = false) {
     $tz = rmcc_tz();
     $start = new DateTimeImmutable('today', $tz);
     $end = $start->modify('+' . $s['horizon_days'] . ' days');
-    $booked = rmcc_booked_map($start->format('Y-m-d'), $end->format('Y-m-d'), rmcc_blocking_statuses($s), $rows);
     $ext = rmcc_bilkis_availability($force_fresh_ext);
+    // Protection fail-closed : en cas de doute sur la disponibilité réelle (API Bilkis injoignable),
+    // bloquer temporairement tous les créneaux afin d'empêcher toute double réservation.
+    if ($ext === null) {
+        return array();
+    }
+    if ($rows === null) $rows = rmcc_load_requests();
+    $local_rows = array_values(array_filter($rows, function ($r) { return is_array($r) && !empty($r['sync_pending']); }));
+    $booked = rmcc_booked_map($start->format('Y-m-d'), $end->format('Y-m-d'), rmcc_blocking_statuses($s), $local_rows);
     $out = array();
     for ($d = $start; $d <= $end; $d = $d->modify('+1 day')) {
         $date = $d->format('Y-m-d');
@@ -413,10 +610,13 @@ function rmcc_availability($rows = null, $force_fresh_ext = false) {
     return $out;
 }
 
-function rmcc_check_slot($date, $time, $people, $rows = null) {
+function rmcc_check_slot($date, $time, $people, $rows = null, $use_cached_ext = false) {
     $s = rmcc_settings();
-    $booked = rmcc_booked_map($date, $date, rmcc_blocking_statuses($s), $rows);
-    $ext = rmcc_bilkis_availability(true);
+    $ext = rmcc_bilkis_availability(!$use_cached_ext);
+    if ($ext === null) return 'sync_unavailable';
+    if ($rows === null) $rows = rmcc_load_requests();
+    $local_rows = array_values(array_filter($rows, function ($r) { return is_array($r) && !empty($r['sync_pending']); }));
+    $booked = rmcc_booked_map($date, $date, rmcc_blocking_statuses($s), $local_rows);
     $left = rmcc_slot_remaining($s, $date, $time, $booked, $ext);
     if ($left <= 0) return 'slot_unavailable';
     if ($people > $left) return 'not_enough_places';

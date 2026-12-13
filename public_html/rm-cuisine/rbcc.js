@@ -24,7 +24,7 @@
       errors: {
         fields: 'Merci de compléter les champs indiqués.', people: 'Nombre de participants non valide.',
         menu_starters: 'Le choix des entrées n\'est plus valide, merci de le refaire.', menu_mains: 'Le choix du plat n\'est plus valide, merci de le refaire.', menu_desserts: 'Le choix du dessert n\'est plus valide, merci de le refaire.',
-        slot_unavailable: 'Ce créneau vient d\'être pris ou n\'est plus disponible. Merci d\'en choisir un autre.', not_enough_places: 'Il ne reste plus assez de places sur ce créneau.',
+        slot_unavailable: 'Ce créneau vient d\'être pris ou n\'est plus disponible. Merci d\'en choisir un autre.', not_enough_places: 'Il ne reste plus assez de places sur ce créneau.', sync_unavailable: 'Vérification des disponibilités momentanément indisponible. Merci de réessayer dans quelques instants ou de nous contacter par WhatsApp.',
         duplicate: 'Vous avez déjà une demande pour ce créneau.', rate: 'Trop de demandes envoyées. Merci de réessayer plus tard ou de nous écrire sur WhatsApp.',
         too_fast: 'Merci de vérifier votre demande puis de réessayer.', generic: 'Une erreur est survenue. Merci de réessayer ou de nous écrire sur WhatsApp.'
       }
@@ -52,7 +52,7 @@
       errors: {
         fields: 'Please fill in the highlighted fields.', people: 'Invalid number of participants.',
         menu_starters: 'Your starters are no longer valid, please choose again.', menu_mains: 'Your main course is no longer valid, please choose again.', menu_desserts: 'Your dessert is no longer valid, please choose again.',
-        slot_unavailable: 'This time slot has just been taken or is no longer available. Please choose another one.', not_enough_places: 'Not enough places left on this time slot.',
+        slot_unavailable: 'This time slot has just been taken or is no longer available. Please choose another one.', not_enough_places: 'Not enough places left on this time slot.', sync_unavailable: 'Availability check is temporarily unavailable. Please try again shortly or contact us via WhatsApp.',
         duplicate: 'You already have a request for this time slot.', rate: 'Too many requests. Please try again later or message us on WhatsApp.',
         too_fast: 'Please check your request and try again.', generic: 'Something went wrong. Please try again or message us on WhatsApp.'
       }
@@ -80,7 +80,7 @@
       errors: {
         fields: 'Complete los campos indicados.', people: 'Número de participantes no válido.',
         menu_starters: 'Su elección de entrantes ya no es válida, elija de nuevo.', menu_mains: 'Su plato principal ya no es válido, elija de nuevo.', menu_desserts: 'Su postre ya no es válido, elija de nuevo.',
-        slot_unavailable: 'Este horario acaba de reservarse o ya no está disponible. Elija otro.', not_enough_places: 'No quedan suficientes plazas en este horario.',
+        slot_unavailable: 'Este horario acaba de reservarse o ya no está disponible. Elija otro.', not_enough_places: 'No quedan suficientes plazas en este horario.', sync_unavailable: 'La verificación de disponibilidad no está disponible temporalmente. Inténtelo de nuevo en unos instantes o contáctenos por WhatsApp.',
         duplicate: 'Ya tiene una solicitud para este horario.', rate: 'Demasiadas solicitudes. Inténtelo más tarde o escríbanos por WhatsApp.',
         too_fast: 'Revise su solicitud y vuelva a intentarlo.', generic: 'Se ha producido un error. Inténtelo de nuevo o escríbanos por WhatsApp.'
       }
