@@ -28,7 +28,8 @@ Un script CLI-only placé hors racine web assure la resynchronisation automatiqu
 
 - **Script** : `/home/riaductd/rm-cuisine-data/cron-resync.php`
 - **Planification cPanel** : `*/5 * * * *` (toutes les 5 minutes)
-- **Commande** : `php -q /home/riaductd/rm-cuisine-data/cron-resync.php >/dev/null 2>&1`
+- **Commande** : `/usr/local/bin/php -q /home/riaductd/rm-cuisine-data/cron-resync.php >/dev/null 2>&1`
+- **Important** : utiliser le chemin complet `/usr/local/bin/php` (PHP CLI). Dans le Cron cPanel, `php` seul lance `/usr/bin/php` en mode `cgi-fcgi` : le script, réservé au mode CLI, s'arrête alors sans rien faire (cause de l'arrêt du 13/12/2026).
 - **Actions** :
   1. Met à jour l'horodatage de vie `/home/riaductd/rm-cuisine-data/cron-heartbeat.txt`.
   2. Exécute `rmcc_resync_pending()` pour réconcilier toute demande `sync_pending` de façon idempotente (sans doublon ni réservation fantôme).
@@ -39,7 +40,7 @@ Un script CLI-only placé hors racine web assure la resynchronisation automatiqu
 ## 3. Journalisation et alertes automatiques
 
 - **Journal** : `/home/riaductd/rm-cuisine-data/sync.log` (rotation automatique vers `sync.log.1` au-delà de 512 Ko).
-- **Alertes e-mail SMTP** : sujet `[ALERTE SYNCHRO CUISINE] Riad Mylaya ↔ Riad Bilkis — <événement>`, envoyées à `contact@riadmylaya.com` et `riadmylaya@gmail.com` (et aux adresses de gestion côté Bilkis), avec anti-spam plafonné à 1 alerte par type d'événement toutes les 15 minutes (`sync-alert-throttle.json`).
+- **Alertes e-mail SMTP** : sujet `[ALERTE SYNCHRO CUISINE] Riad Mylaya ↔ Riad Bilkis — <événement>`, envoyées à `contact@riadmylaya.com` et `riadmylaya@gmail.com` (et aux adresses de gestion côté Bilkis), avec anti-spam par type d'événement (`sync-alert-throttle.json`) : 1 alerte toutes les 6 heures pour les incidents persistants (`cron_stalled`, `availability_uncertain`), 1 toutes les 15 minutes pour les autres. Au retour à la normale, `cron_stalled_recovered` / `availability_uncertain_recovered` sont journalisés et l'alerte est réarmée : un nouvel incident est signalé immédiatement.
 - **Événements surveillés** :
   - `availability_uncertain` : API Bilkis injoignable et aucun cliché récent (`< 120 s`).
   - `resync_conflict` : conflit détecté lors de la resynchronisation automatique (demande annulée proprement).

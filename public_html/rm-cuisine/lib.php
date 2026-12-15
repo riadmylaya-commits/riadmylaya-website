@@ -342,7 +342,9 @@ function rmcc_sync_alert($event, $detail = '') {
     $now = time();
     $map = is_readable($tf) ? json_decode((string) @file_get_contents($tf), true) : array();
     if (!is_array($map)) $map = array();
-    if (isset($map[$event]) && ($now - (int) $map[$event]) < 900) return false;
+    // Incidents persistants : un seul e-mail par 6 h tant qu'ils durent ; les autres alertes restent à 15 min.
+    $window = in_array($event, array('cron_stalled', 'availability_uncertain'), true) ? 21600 : 900;
+    if (isset($map[$event]) && ($now - (int) $map[$event]) < $window) return false;
     $map[$event] = $now;
     @file_put_contents($tf, json_encode($map), LOCK_EX);
 
@@ -359,6 +361,16 @@ function rmcc_sync_alert($event, $detail = '') {
         . 'Journal : <code>rm-cuisine-data/sync.log</code></p>';
     list($ok) = rmcc_send_html($to, $subj, rmcc_mail_layout('Alerte de synchronisation', $inner), $s['from_email'], true);
     return (bool) $ok;
+}
+
+// Fin d'incident : réarme l'alerte pour qu'un nouvel incident soit signalé immédiatement.
+function rmcc_sync_alert_clear($event) {
+    $tf = rmcc_data_dir() . '/sync-alert-throttle.json';
+    $map = is_readable($tf) ? json_decode((string) @file_get_contents($tf), true) : array();
+    if (!is_array($map) || !isset($map[$event])) return;
+    unset($map[$event]);
+    @file_put_contents($tf, json_encode($map), LOCK_EX);
+    rmcc_sync_log('INFO', $event . '_recovered');
 }
 
 function rmcc_cron_heartbeat_file() {
@@ -388,6 +400,7 @@ function rmcc_check_cron_health($max_age = 1200) {
         );
         return array('ok' => false, 'last_run' => $last, 'age_sec' => $age);
     }
+    rmcc_sync_alert_clear('cron_stalled');
     return array('ok' => true, 'last_run' => $last, 'age_sec' => $age);
 }
 
@@ -578,6 +591,7 @@ function rmcc_bilkis_availability($force_fresh = false) {
                 'availability' => $json['availability'],
             );
             @file_put_contents($cache_file, json_encode($payload), LOCK_EX);
+            rmcc_sync_alert_clear('availability_uncertain');
             return $payload;
         }
     }
