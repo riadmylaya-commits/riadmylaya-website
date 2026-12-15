@@ -8,9 +8,9 @@ if (!empty($stats['synced']) || !empty($stats['conflicts'])) {
     rmcc_sync_log('INFO', 'cron_resync', 'synced=' . (int) $stats['synced'] . ' conflicts=' . (int) $stats['conflicts'] . ' pending=' . (int) $stats['pending']);
 }
 // Surveillance croisée : la veille (cron-veille.php, toutes les 30 min) doit avoir tourné depuis moins de 2 h.
+// À déployer après cron-veille.php et sa première exécution (sinon veille_stalled immédiat).
 $vf = rmcc_data_dir() . '/veille-heartbeat.txt';
-if (is_readable($vf)) {
-    $va = time() - (int) trim((string) @file_get_contents($vf));
-    if ($va > 7200) rmcc_sync_alert('veille_stalled', 'Dernière exécution de cron-veille.php il y a ' . round($va / 60) . ' min (seuil : 120 min)');
-    else rmcc_sync_alert_clear('veille_stalled');
-}
+$vt = is_readable($vf) ? (int) trim((string) @file_get_contents($vf)) : 0;
+if ($vt <= 0) rmcc_sync_alert('veille_stalled', 'Fichier veille-heartbeat.txt absent ou illisible');
+elseif (time() - $vt > 7200) rmcc_sync_alert('veille_stalled', 'Dernière exécution de cron-veille.php il y a ' . round((time() - $vt) / 60) . ' min (seuil : 120 min)');
+else rmcc_sync_alert_clear('veille_stalled');

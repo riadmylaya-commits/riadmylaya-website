@@ -52,7 +52,7 @@ Un script CLI-only placé hors racine web assure la resynchronisation automatiqu
   2. API de disponibilités de Bilkis injoignable → `availability_uncertain`.
   3. Demande `sync_pending` depuis plus de 30 min → `sync_pending_stuck` (avec les références).
   4. Une fois par jour : connexion et authentification au SMTP des alertes, **sans envoyer d'e-mail**. En cas d'échec → `smtp_unavailable` dans le journal et alerte de secours par `mail()` du serveur (1 par jour au plus). État dans `veille-smtp.json`.
-- **Surveillance croisée** : la veille écrit `veille-heartbeat.txt` ; `cron-resync.php` (toutes les 5 min) envoie `veille_stalled` si la veille n'a pas tourné depuis 2 h. Chaque tâche surveille donc l'autre.
+- **Surveillance croisée** : la veille écrit `veille-heartbeat.txt` ; `cron-resync.php` (toutes les 5 min) envoie `veille_stalled` si la veille n'a pas tourné depuis 2 h ou si ce fichier est absent. Chaque tâche surveille donc l'autre. **Ordre de déploiement** : déposer `cron-veille.php`, ajouter sa ligne Cron et attendre sa première exécution, puis seulement déposer la nouvelle version de `cron-resync.php`.
 - Copies de référence des deux scripts du Cron : `ops/rm-cuisine-data/` dans ce dépôt (à déposer dans `/home/riaductd/rm-cuisine-data/`).
 
 ### Procédure de diagnostic et de réparation (si `cron_stalled` réapparaît)
