@@ -343,7 +343,7 @@ function rmcc_sync_alert($event, $detail = '') {
     $map = is_readable($tf) ? json_decode((string) @file_get_contents($tf), true) : array();
     if (!is_array($map)) $map = array();
     // Incidents persistants : un seul e-mail par 6 h tant qu'ils durent ; les autres alertes restent à 15 min.
-    $window = in_array($event, array('cron_stalled', 'availability_uncertain'), true) ? 21600 : 900;
+    $window = in_array($event, array('cron_stalled', 'availability_uncertain', 'sync_pending_stuck', 'veille_stalled'), true) ? 21600 : 900;
     if (isset($map[$event]) && ($now - (int) $map[$event]) < $window) return false;
     $map[$event] = $now;
     @file_put_contents($tf, json_encode($map), LOCK_EX);

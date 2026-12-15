@@ -40,7 +40,20 @@ Un script CLI-only placé hors racine web assure la resynchronisation automatiqu
 - La ligne Cron est enregistrée dans la crontab du compte cPanel `riaductd` (gérée par cPanel, conservée après redémarrage du serveur). Elle est vérifiable dans cPanel → **Tâches Cron**, ou via `crontab -l`.
 - `/usr/local/bin/php` n'est pas un binaire figé : c'est l'enveloppe cPanel `php-cli` (script Perl) qui lance la version PHP en vigueur pour le compte (le 15/12/2026 : PHP 8.3.37, `SAPI=cli`, `/opt/alt/php83/etc/php.ini`). Après une mise à jour ou un changement de version de PHP, la commande reste valable sans modification.
 - Ne **jamais** remplacer la commande par `php` seul ni par `/usr/bin/php` : ces deux chemins lancent PHP en mode `cgi-fcgi`, et `cron-resync.php` s'arrête alors immédiatement (`PHP_SAPI !== 'cli'`).
-- En cas d'arrêt, l'alerte `cron_stalled` part au plus tard 20 minutes après (4 cycles manqués), dès qu'une page cuisine Mylaya est consultée.
+- En cas d'arrêt, l'alerte `cron_stalled` part au plus tard 50 minutes après (seuil de 20 min + prochain passage de la veille), même sans aucun visiteur ; plus tôt si une page cuisine Mylaya est consultée.
+
+### Veille permanente (`cron-veille.php`), indépendante du Cron principal
+
+- **Planification cPanel** : `7,37 * * * *` (toutes les 30 minutes, décalée du Cron principal)
+- **Commande** : `/usr/bin/php -q /home/riaductd/rm-cuisine-data/cron-veille.php >/dev/null 2>&1`
+- **Volontairement lancée par un autre binaire PHP** (`/usr/bin/php`, mode `cgi-fcgi`) que le Cron principal (`/usr/local/bin/php`, mode `cli`) : le script fonctionne dans les deux modes, donc une panne d'un des deux chemins PHP n'arrête pas les deux tâches. Le fichier est hors de la racine web (non appelable depuis Internet).
+- **Contrôles** (lecture seule, aucune demande créée ni modifiée) :
+  1. Heure de vie du Cron principal > 20 min → `cron_stalled`.
+  2. API de disponibilités de Bilkis injoignable → `availability_uncertain`.
+  3. Demande `sync_pending` depuis plus de 30 min → `sync_pending_stuck` (avec les références).
+  4. Une fois par jour : connexion et authentification au SMTP des alertes, **sans envoyer d'e-mail**. En cas d'échec → `smtp_unavailable` dans le journal et alerte de secours par `mail()` du serveur (1 par jour au plus). État dans `veille-smtp.json`.
+- **Surveillance croisée** : la veille écrit `veille-heartbeat.txt` ; `cron-resync.php` (toutes les 5 min) envoie `veille_stalled` si la veille n'a pas tourné depuis 2 h. Chaque tâche surveille donc l'autre.
+- Copies de référence des deux scripts du Cron : `ops/rm-cuisine-data/` dans ce dépôt (à déposer dans `/home/riaductd/rm-cuisine-data/`).
 
 ### Procédure de diagnostic et de réparation (si `cron_stalled` réapparaît)
 
@@ -57,7 +70,7 @@ Un script CLI-only placé hors racine web assure la resynchronisation automatiqu
 ## 3. Journalisation et alertes automatiques
 
 - **Journal** : `/home/riaductd/rm-cuisine-data/sync.log` (rotation automatique vers `sync.log.1` au-delà de 512 Ko).
-- **Alertes e-mail SMTP** : sujet `[ALERTE SYNCHRO CUISINE] Riad Mylaya ↔ Riad Bilkis — <événement>`, envoyées à `contact@riadmylaya.com` et `riadmylaya@gmail.com` (et aux adresses de gestion côté Bilkis), avec anti-spam par type d'événement (`sync-alert-throttle.json`) : 1 alerte toutes les 6 heures pour les incidents persistants (`cron_stalled`, `availability_uncertain`), 1 toutes les 15 minutes pour les autres. Au retour à la normale, `cron_stalled_recovered` / `availability_uncertain_recovered` sont journalisés et l'alerte est réarmée : un nouvel incident est signalé immédiatement.
+- **Alertes e-mail SMTP** : sujet `[ALERTE SYNCHRO CUISINE] Riad Mylaya ↔ Riad Bilkis — <événement>`, envoyées à `contact@riadmylaya.com` et `riadmylaya@gmail.com` (et aux adresses de gestion côté Bilkis), avec anti-spam par type d'événement (`sync-alert-throttle.json`) : 1 alerte toutes les 6 heures pour les incidents persistants (`cron_stalled`, `availability_uncertain`, `sync_pending_stuck`, `veille_stalled`), 1 toutes les 15 minutes pour les autres. Au retour à la normale, `cron_stalled_recovered` / `availability_uncertain_recovered` sont journalisés et l'alerte est réarmée : un nouvel incident est signalé immédiatement.
 - **Événements surveillés** :
   - `availability_uncertain` : API Bilkis injoignable et aucun cliché récent (`< 120 s`).
   - `resync_conflict` : conflit détecté lors de la resynchronisation automatique (demande annulée proprement).
@@ -83,3 +96,14 @@ Un script CLI-only placé hors racine web assure la resynchronisation automatiqu
 2. **Restaurer le code Riad Mylaya** : extraire uniquement les fichiers de `pre-sync-originals/mylaya/*` vers `/home/riaductd/public_html/rm-cuisine/`.
 3. **Purger le cache d'affichage** : supprimer uniquement `/home/riaductd/rm-cuisine-data/bilkis-avail-cache.json`.
 4. **Vérifier** : ouvrir les pages « Préparer mon séjour » (FR/EN/ES) sur Riad Mylaya et Riad Bilkis et confirmer dans WordPress que toutes les réservations existantes de `wpgi_rbcc_requests` sont intactes.
+
+---
+
+## 5. Guide d'intervention pour une session Devin
+
+- **Accès** : pas de SSH. Utiliser l'API cPanel (`https://server308.web-hosting.com:2083`) avec les secrets `CPANEL_USERNAME` / `CPANEL_PASSWORD` : `Fileman/get_file_content` et `Fileman/upload_files` (UAPI) pour lire et déposer les fichiers, `Cron` API2 (`listcron`, `add_line`, `remove_line`) pour les tâches Cron. Le serveur est à l'heure US Eastern (EST/EDT), pas à l'heure du Maroc.
+- **Commande serveur ponctuelle** (ex. `crontab -l`, `php -r`) : déposer un script hors racine web, l'exécuter par une ligne Cron temporaire `* * * * *`, lire sa sortie dans un fichier, puis **retirer la ligne et le script**.
+- **Lecture rapide de l'état** : `cron-heartbeat.txt` et `veille-heartbeat.txt` (horodatages Unix), fin de `sync.log`, `sync-alert-throttle.json` (alertes en cours), `veille-smtp.json`.
+- **Ordre d'intervention** : 1) sauvegarde dans `devin-backups/AAAAMMJJ-…/` (fichiers concernés + liste Cron) ; 2) diagnostic avec la procédure de la section 2 ; 3) correction minimale ; 4) vérification du rétablissement (`*_recovered` dans `sync.log`) ; 5) mise à jour de ce dépôt par une PR.
+- **Interdits** : envoyer des demandes de test aux formulaires de production, utiliser des adresses e-mail fictives, modifier `requests.json` ou la table `wpgi_rbcc_requests` (vraies réservations), modifier textes, tarifs, design ou formulaires. Les tests se font sur une copie locale (URL de production remplacées par `127.0.0.1`, e-mails interceptés).
+- **Code** : module Mylaya dans `public_html/rm-cuisine/` (ce dépôt) ; extension Bilkis `riad-bilkis-cuisine` dans son propre dépôt privé ; scripts Cron dans `ops/rm-cuisine-data/`.
