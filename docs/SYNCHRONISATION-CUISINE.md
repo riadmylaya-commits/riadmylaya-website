@@ -35,6 +35,23 @@ Un script CLI-only placé hors racine web assure la resynchronisation automatiqu
   2. Exécute `rmcc_resync_pending()` pour réconcilier toute demande `sync_pending` de façon idempotente (sans doublon ni réservation fantôme).
   3. Journalise toute resynchronisation ou résolution de conflit dans `sync.log`.
 
+### Robustesse : redémarrage du serveur et mise à jour de PHP
+
+- La ligne Cron est enregistrée dans la crontab du compte cPanel `riaductd` (gérée par cPanel, conservée après redémarrage du serveur). Elle est vérifiable dans cPanel → **Tâches Cron**, ou via `crontab -l`.
+- `/usr/local/bin/php` n'est pas un binaire figé : c'est l'enveloppe cPanel `php-cli` (script Perl) qui lance la version PHP en vigueur pour le compte (le 15/12/2026 : PHP 8.3.37, `SAPI=cli`, `/opt/alt/php83/etc/php.ini`). Après une mise à jour ou un changement de version de PHP, la commande reste valable sans modification.
+- Ne **jamais** remplacer la commande par `php` seul ni par `/usr/bin/php` : ces deux chemins lancent PHP en mode `cgi-fcgi`, et `cron-resync.php` s'arrête alors immédiatement (`PHP_SAPI !== 'cli'`).
+- En cas d'arrêt, l'alerte `cron_stalled` part au plus tard 20 minutes après (4 cycles manqués), dès qu'une page cuisine Mylaya est consultée.
+
+### Procédure de diagnostic et de réparation (si `cron_stalled` réapparaît)
+
+1. **Sauvegarder** avant toute action : `rm-cuisine-data/`, `public_html/rm-cuisine/`, le plugin `riad-bilkis-cuisine/` et la liste des tâches Cron (dans `devin-backups/AAAAMMJJ-…/`).
+2. **Lire l'heure de vie** : `cat /home/riaductd/rm-cuisine-data/cron-heartbeat.txt` (horodatage Unix) et la comparer à `date +%s`. Un écart > 1200 s confirme l'arrêt.
+3. **Vérifier la ligne Cron** dans cPanel → Tâches Cron : elle doit être exactement `*/5 * * * * /usr/local/bin/php -q /home/riaductd/rm-cuisine-data/cron-resync.php >/dev/null 2>&1`. Corriger le chemin de PHP si besoin.
+4. **Vérifier le mode de PHP** : `/usr/local/bin/php -r 'echo PHP_SAPI;'` doit afficher `cli`.
+5. **Tester une exécution** : `/usr/local/bin/php -q /home/riaductd/rm-cuisine-data/cron-resync.php`, puis vérifier que `cron-heartbeat.txt` a été mis à jour.
+6. **Contrôler le rétablissement** : dans `sync.log`, la ligne `cron_stalled_recovered` apparaît à la première consultation suivante d'une page cuisine Mylaya, et `sync-alert-throttle.json` est remis à zéro pour cet événement.
+7. **Ne jamais tester** en envoyant de vraies demandes aux formulaires en production ni en utilisant des adresses e-mail fictives : les tests se font dans un environnement isolé (copie locale, URL de production remplacées par `127.0.0.1`, e-mails interceptés).
+
 ---
 
 ## 3. Journalisation et alertes automatiques
@@ -54,6 +71,7 @@ Un script CLI-only placé hors racine web assure la resynchronisation automatiqu
 
 ### Emplacement des sauvegardes
 
+- Sauvegarde avant la réparation du Cron (14/12/2026) : `/home/riaductd/devin-backups/20261214-cuisine-sync/` (`rm-cuisine-data.tgz`, `mylaya-rm-cuisine.tgz`, `bilkis-plugin.tgz`, `crontab.txt`, `db-wpgi_rbcc_requests.json`, `lib.php.avant-alertes`). Intégrité vérifiée le 15/12/2026 (`gzip -t`, empreintes SHA-256) et restauration testée avec succès dans un environnement isolé.
 - Archive externe : `backup-cuisine-sync-20261213.tar.gz` (épinglée dans les Artifacts Devin et copiée sur cPanel dans `backups/sync-20261213/backup-cuisine-sync-20261213.tar.gz`).
 - Contenu : originaux pré-synchronisation (`pre-sync-originals/bilkis/`, `pre-sync-originals/mylaya/`) et version synchronisée, **sans secret ni donnée personnelle client**.
 
