@@ -315,15 +315,26 @@ function rmcc_booked_map($from, $to, array $statuses, $rows = null) {
 }
 
 function rmcc_manual_closed() {
+    static $cache = null;
+    if ($cache !== null) return $cache;
     $file = rmcc_data_dir() . '/closed.json';
-    if (!is_readable($file)) return array();
-    $dec = json_decode((string) @file_get_contents($file), true);
-    if (!is_array($dec)) return array();
-    $out = array();
-    foreach ($dec as $item) {
-        if (is_string($item) && trim($item) !== '') $out[] = trim($item);
+    if (!is_readable($file)) return $cache = array();
+    $raw = (string) @file_get_contents($file);
+    if (trim($raw) === '') return $cache = array();
+    $dec = json_decode($raw, true);
+    if (!is_array($dec)) {
+        $cleaned = preg_replace('/,\s*([\]}])/', '$1', $raw);
+        $dec = json_decode((string) $cleaned, true);
     }
-    return $out;
+    $out = array();
+    if (is_array($dec)) {
+        foreach ($dec as $item) {
+            if (is_string($item) && trim($item) !== '') $out[] = trim($item);
+        }
+    } elseif (preg_match_all('/\b\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2})?\b/', $raw, $m)) {
+        $out = array_values(array_unique($m[0]));
+    }
+    return $cache = $out;
 }
 
 function rmcc_slot_remaining($s, $date, $time, $booked) {
