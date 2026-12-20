@@ -9,9 +9,6 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
 $lang = rmcc_lang(isset($_GET['lang']) ? $_GET['lang'] : 'fr');
 $s = rmcc_settings();
 
-rmcc_resync_pending();
-rmcc_check_cron_health();
-
 rmcc_json(array(
     'lang'         => $lang,
     'price'        => (float) $s['price'],
