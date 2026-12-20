@@ -1,85 +1,34 @@
-# Synchronisation bidirectionnelle « Cours de cuisine » — Riad Mylaya ↔ Riad Bilkis
+# Cours de cuisine — Fonctionnement indépendant (Riad Mylaya & Riad Bilkis)
 
-## 1. Architecture de synchronisation
+## 1. Statut de la liaison Mylaya ↔ Bilkis
 
-Les deux établissements partagent un calendrier unique des cours de cuisine privés (`10:30` et `14:30`, 1 groupe par créneau, 2 à 6 personnes, 45 €/personne, préavis minimal de 24 h, confirmation manuelle).
+La synchronisation bidirectionnelle entre Riad Mylaya et Riad Bilkis a été **définitivement désactivée** le 20/12/2026 :
 
-### Composants
+- Aucun appel API entre `riadmylaya.com` et `riadbilkis.com`.
+- Aucune tâche Cron dédiée à la synchronisation (`cron-resync.php` supprimée de cPanel et du serveur).
+- Aucune alerte automatique de synchronisation envoyée vers `contact@riadmylaya.com`, `riadmylaya@gmail.com` ou Riad Bilkis.
+- Aucun blocage automatique de créneaux lié à une indisponibilité d'API externe.
 
-| Site | Emplacement en production | Rôle |
+Chaque établissement gère ses réservations de manière **100 % autonome** :
+
+| Établissement | Stockage des réservations | Disponibilités |
 |---|---|---|
-| **Riad Mylaya** | `/home/riaductd/public_html/rm-cuisine/` (`lib.php`, `config.php`, `request.php`, `sync.php`, `rbcc.js`, `rbcc.css`) | Formulaire FR/EN/ES, API publique (`config.php`, `request.php`), endpoint privé (`sync.php`). |
-| **Riad Bilkis** | `/home/riaductd/riadbilkis.com/wp-content/plugins/riad-bilkis-cuisine/` | Plugin WordPress maître (table MySQL `wpgi_rbcc_requests`, interface d'administration manuelle, endpoints `/wp-json/rbcc/v1/sync-*`). |
-| **Données & verrous partagés** | `/home/riaductd/rm-cuisine-data/` (hors racine web) | Secret partagé (`sync-secret.php`), verrous fichiers par créneau (`slot-YYYYMMDDHHMM.lock`), demandes Mylaya (`requests.json`), cache d'affichage (`bilkis-avail-cache.json`), journal (`sync.log`), heartbeat Cron (`cron-heartbeat.txt`). |
+| **Riad Mylaya** | `/home/riaductd/rm-cuisine-data/requests.json` (verrou local `requests.lock`) | Calculées uniquement à partir de `requests.json` et des fermetures manuelles (`closed.json`). |
+| **Riad Bilkis** | Table MySQL WordPress `wpgi_rbcc_requests` | Calculées uniquement à partir de `wpgi_rbcc_requests` et des réglages WordPress du plugin. |
 
-### Garantie anti-double-réservation
+## 2. Gestion manuelle des disponibilités (équipe de cuisine partagée)
 
-1. **Verrou atomique partagé** : les deux sites accèdent au même répertoire disque `/home/riaductd/rm-cuisine-data` (même inode vérifié) via `flock(LOCK_EX)` par créneau (`slot-YYYYMMDDHHMM.lock`), combiné côté Bilkis à `GET_LOCK` MySQL. En cas de crash brutal (`SIGKILL`), le noyau libère immédiatement le verrou `flock()`.
-2. **Contrôle en direct à la soumission (hors cache)** : le cache d'affichage (`bilkis-avail-cache.json`, TTL 30 s normal / 120 s max) sert uniquement à l'affichage du calendrier (`config.php`). À chaque soumission, `request.php` appelle toujours Bilkis **en direct** via `/wp-json/rbcc/v1/sync-hold` (authentifié par `X-RMCC-Sync-Token`).
-3. **Protection fail-closed** : si l'API Bilkis est injoignable ou si la réponse HTTP est perdue, `request.php` tente une annulation préventive (`sync-status: cancelled`) et répond HTTP `503 sync_unavailable` ; aucune réservation n'est acceptée sur un cache périmé.
-4. **Cycle complet des statuts** : `pending`, `confirmed`, `refused`, `cancelled` sont propagés immédiatement dans les deux sens avec invalidation du cache. Les demandes `refused` et `cancelled` libèrent automatiquement le créneau sur les deux sites.
-5. **Isolation stricte des notifications** : chaque établissement reçoit uniquement ses propres notifications et chaque client reçoit les e-mails du riad sur lequel il a réservé (les références `RM-CC-*` ne déclenchent aucun e-mail client côté Bilkis).
+Si les deux établissements partagent la même équipe de cuisine, lors de la confirmation d'un cours sur un site, l'équipe peut bloquer manuellement la date ou le créneau sur l'autre site :
 
----
+- **Sur Riad Bilkis :** dans l'administration WordPress → **Cours de cuisine → Réglages**, ajouter la date (`YYYY-MM-DD`) ou le créneau (`YYYY-MM-DD 10:30` / `YYYY-MM-DD 14:30`) dans les dates/créneaux fermés.
+- **Sur Riad Mylaya :** créer ou éditer le fichier `/home/riaductd/rm-cuisine-data/closed.json` contenant un tableau JSON de dates ou créneaux fermés, par exemple :
+  ```json
+  ["2026-12-25", "2026-12-28 10:30"]
+  ```
+  Ces fermetures sont immédiatement prises en compte par `config.php` et `request.php` sans modifier le code PHP.
 
-## 2. Tâche Cron (resynchronisation sans visiteur)
+## 3. Sauvegardes
 
-Un script CLI-only placé hors racine web assure la resynchronisation automatique même en l'absence de visiteurs :
-
-- **Script** : `/home/riaductd/rm-cuisine-data/cron-resync.php`
-- **Planification cPanel** : `*/5 * * * *` (toutes les 5 minutes)
-- **Commande** : `/usr/local/bin/php -q /home/riaductd/rm-cuisine-data/cron-resync.php >/dev/null 2>&1`
-- **Important** : utiliser le chemin complet `/usr/local/bin/php` (PHP CLI). Dans le Cron cPanel, `php` seul lance `/usr/bin/php` en mode `cgi-fcgi` : le script, réservé au mode CLI, s'arrête alors sans rien faire (cause de l'arrêt du 13/12/2026).
-- **Actions** :
-  1. Met à jour l'horodatage de vie `/home/riaductd/rm-cuisine-data/cron-heartbeat.txt`.
-  2. Exécute `rmcc_resync_pending()` pour réconcilier toute demande `sync_pending` de façon idempotente (sans doublon ni réservation fantôme).
-  3. Journalise toute resynchronisation ou résolution de conflit dans `sync.log`.
-
-### Robustesse : redémarrage du serveur et mise à jour de PHP
-
-- La ligne Cron est enregistrée dans la crontab du compte cPanel `riaductd` (gérée par cPanel, conservée après redémarrage du serveur). Elle est vérifiable dans cPanel → **Tâches Cron**, ou via `crontab -l`.
-- `/usr/local/bin/php` n'est pas un binaire figé : c'est l'enveloppe cPanel `php-cli` (script Perl) qui lance la version PHP en vigueur pour le compte (le 15/12/2026 : PHP 8.3.37, `SAPI=cli`, `/opt/alt/php83/etc/php.ini`). Après une mise à jour ou un changement de version de PHP, la commande reste valable sans modification.
-- Ne **jamais** remplacer la commande par `php` seul ni par `/usr/bin/php` : ces deux chemins lancent PHP en mode `cgi-fcgi`, et `cron-resync.php` s'arrête alors immédiatement (`PHP_SAPI !== 'cli'`).
-- En cas d'arrêt, l'alerte `cron_stalled` part au plus tard 20 minutes après (4 cycles manqués), dès qu'une page cuisine Mylaya est consultée.
-
-### Procédure de diagnostic et de réparation (si `cron_stalled` réapparaît)
-
-1. **Sauvegarder** avant toute action : `rm-cuisine-data/`, `public_html/rm-cuisine/`, le plugin `riad-bilkis-cuisine/` et la liste des tâches Cron (dans `devin-backups/AAAAMMJJ-…/`).
-2. **Lire l'heure de vie** : `cat /home/riaductd/rm-cuisine-data/cron-heartbeat.txt` (horodatage Unix) et la comparer à `date +%s`. Un écart > 1200 s confirme l'arrêt.
-3. **Vérifier la ligne Cron** dans cPanel → Tâches Cron : elle doit être exactement `*/5 * * * * /usr/local/bin/php -q /home/riaductd/rm-cuisine-data/cron-resync.php >/dev/null 2>&1`. Corriger le chemin de PHP si besoin.
-4. **Vérifier le mode de PHP** : `/usr/local/bin/php -r 'echo PHP_SAPI;'` doit afficher `cli`.
-5. **Tester une exécution** : `/usr/local/bin/php -q /home/riaductd/rm-cuisine-data/cron-resync.php`, puis vérifier que `cron-heartbeat.txt` a été mis à jour.
-6. **Contrôler le rétablissement** : dans `sync.log`, la ligne `cron_stalled_recovered` apparaît à la première consultation suivante d'une page cuisine Mylaya, et `sync-alert-throttle.json` est remis à zéro pour cet événement.
-7. **Ne jamais tester** en envoyant de vraies demandes aux formulaires en production ni en utilisant des adresses e-mail fictives : les tests se font dans un environnement isolé (copie locale, URL de production remplacées par `127.0.0.1`, e-mails interceptés).
-
----
-
-## 3. Journalisation et alertes automatiques
-
-- **Journal** : `/home/riaductd/rm-cuisine-data/sync.log` (rotation automatique vers `sync.log.1` au-delà de 512 Ko).
-- **Alertes e-mail SMTP** : sujet `[ALERTE SYNCHRO CUISINE] Riad Mylaya ↔ Riad Bilkis — <événement>`, envoyées à `contact@riadmylaya.com` et `riadmylaya@gmail.com` (et aux adresses de gestion côté Bilkis), avec anti-spam par type d'événement (`sync-alert-throttle.json`) : 1 alerte toutes les 6 heures pour les incidents persistants (`cron_stalled`, `availability_uncertain`), 1 toutes les 15 minutes pour les autres. Au retour à la normale, `cron_stalled_recovered` / `availability_uncertain_recovered` sont journalisés et l'alerte est réarmée : un nouvel incident est signalé immédiatement.
-- **Événements surveillés** :
-  - `availability_uncertain` : API Bilkis injoignable et aucun cliché récent (`< 120 s`).
-  - `resync_conflict` : conflit détecté lors de la resynchronisation automatique (demande annulée proprement).
-  - `status_sync_failed` : échec d'écriture ou de verrou lors de la propagation d'un statut.
-  - `cron_stalled` : arrêt détecté de la tâche Cron (`cron-heartbeat.txt` plus ancien que 20 minutes, soit 4 cycles manqués).
-- **Vérification de santé** : `POST /rm-cuisine/sync.php` (`{"action":"health"}` avec en-tête `X-RMCC-Sync-Token`) et `GET /wp-json/rbcc/v1/sync-health` retournent le répertoire partagé, l'inode de verrou, l'état du Cron (`cron.ok`, `cron.last_run`, `cron.age_sec`) et les 10 dernières lignes de `sync.log`.
-
----
-
-## 4. Sauvegardes externes et procédure de restauration sûre
-
-### Emplacement des sauvegardes
-
-- Sauvegarde avant la réparation du Cron (14/12/2026) : `/home/riaductd/devin-backups/20261214-cuisine-sync/` (`rm-cuisine-data.tgz`, `mylaya-rm-cuisine.tgz`, `bilkis-plugin.tgz`, `crontab.txt`, `db-wpgi_rbcc_requests.json`, `lib.php.avant-alertes`). Intégrité vérifiée le 15/12/2026 (`gzip -t`, empreintes SHA-256) et restauration testée avec succès dans un environnement isolé.
-- Archive externe : `backup-cuisine-sync-20261213.tar.gz` (épinglée dans les Artifacts Devin et copiée sur cPanel dans `backups/sync-20261213/backup-cuisine-sync-20261213.tar.gz`).
-- Contenu : originaux pré-synchronisation (`pre-sync-originals/bilkis/`, `pre-sync-originals/mylaya/`) et version synchronisée, **sans secret ni donnée personnelle client**.
-
-### Procédure de restauration (préserve 100 % des véritables réservations)
-
-> **Règle impérative** : ne jamais supprimer, écraser ni réinitialiser la table MySQL `wpgi_rbcc_requests` (Riad Bilkis) ni le fichier `/home/riaductd/rm-cuisine-data/requests.json` (Riad Mylaya) — ces deux sources contiennent les véritables réservations clients.
-
-1. **Restaurer le code Riad Bilkis** : extraire uniquement les fichiers PHP/JS/CSS de `pre-sync-originals/bilkis/*` vers `/home/riaductd/riadbilkis.com/wp-content/plugins/riad-bilkis-cuisine/`.
-2. **Restaurer le code Riad Mylaya** : extraire uniquement les fichiers de `pre-sync-originals/mylaya/*` vers `/home/riaductd/public_html/rm-cuisine/`.
-3. **Purger le cache d'affichage** : supprimer uniquement `/home/riaductd/rm-cuisine-data/bilkis-avail-cache.json`.
-4. **Vérifier** : ouvrir les pages « Préparer mon séjour » (FR/EN/ES) sur Riad Mylaya et Riad Bilkis et confirmer dans WordPress que toutes les réservations existantes de `wpgi_rbcc_requests` sont intactes.
+- Sauvegarde préalable à la désactivation : `backups/unsync-20261220/backup-cuisine-unsync-20261220.tar.gz` (cPanel).
+- Sauvegarde historique pré-synchronisation : `backups/sync-20261213/backup-cuisine-sync-20261213.tar.gz` (cPanel).
+- Les données réelles de réservation (`rm-cuisine-data/requests.json` et la table MySQL `wpgi_rbcc_requests`) sont conservées intactes.
